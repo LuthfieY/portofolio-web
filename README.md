@@ -14,3 +14,18 @@ The React Compiler is not enabled on this template because of its impact on dev 
 ## Expanding the ESLint configuration
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+
+## Testing
+
+### Frontend (Unit & E2E)
+*   **Unit Tests:** `npm run test` (Vitest)
+*   **E2E Tests:** `npx playwright test` (Playwright)
+
+### Backend (Unit & Integration)
+*   **Unit Tests:** `pytest backend/tests/unit` (Mocked)
+*   **Integration Tests:** `pytest backend/tests/integration` (Requires running backend)
+*   **Linting:** `cd backend && ruff check .`
+
+## Deployment
+*   **Staging:** Deploys automatically to `http://<vps-ip>:8081` on push to `develop`.
+*   **Production:** Deploys to `http://portofolio.luthfie.my.id` on push to `main` (Manual Approval).

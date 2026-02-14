@@ -34,8 +34,12 @@ const Admin = () => {
         fetchProjects();
     }, [fetchProjects]);
 
-    const handleLogout = () => {
-        localStorage.removeItem('token');
+    const handleLogout = async () => {
+        try {
+            await api.logout();
+        } catch {
+            // Even if logout API fails, redirect to login
+        }
         navigate('/login');
     };
 
@@ -328,7 +332,7 @@ const Admin = () => {
 
                                     <input
                                         type="file"
-                                        accept="image/*"
+                                        accept=".jpg,.jpeg,.png,.webp"
                                         onChange={(e) => setFormData({ ...formData, image_file: e.target.files[0] })}
                                         style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid rgba(0,0,0,0.1)', background: 'var(--bg-primary)', color: 'var(--text-primary)', outline: 'none', fontSize: '0.9rem' }}
                                         required={!currentProject && !formData.image_file}

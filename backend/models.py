@@ -35,6 +35,7 @@ class TokenData(BaseModel):
     username: Optional[str] = None
 
 class ProjectItemSchema(BaseModel):
+    id: Optional[str] = None
     title: str = Field(...)
     category: Optional[str] = None
     description: str = Field(...)

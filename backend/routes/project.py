@@ -1,14 +1,81 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, status, Form, File, UploadFile
-from fastapi.encoders import jsonable_encoder
+from fastapi import APIRouter, Depends, HTTPException, Form, File, UploadFile, Request
 from typing import List
 
-from models import ProjectItemSchema, UpdateProjectItemSchema, UserSchema
+from models import ProjectItemSchema, UserSchema
 from auth import get_current_user
 from database import get_database
 from bson.objectid import ObjectId
-import shutil
 import os
+import re
+from uuid import uuid4
 from rag_utils import sync_project_to_qdrant, delete_project_from_qdrant
+from limiter import limiter
+from PIL import Image
+import io
+
+# Security constants
+MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
+ALLOWED_IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
+
+def sanitize_filename(filename: str) -> str:
+    """Sanitize uploaded filename to prevent path traversal and ensure uniqueness."""
+    # Remove any path components
+    filename = os.path.basename(filename)
+    # Get name and extension
+    name, ext = os.path.splitext(filename)
+    # Validate extension
+    ext = ext.lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        ext = '.jpg'  # Default to jpg if invalid
+    # Keep only safe characters in name
+    safe_name = re.sub(r'[^a-zA-Z0-9_-]', '', name)[:50]  # Limit length
+    # Add UUID for uniqueness
+    return f"{safe_name}_{uuid4().hex[:8]}{ext}"
+
+def validate_image_magic_number(contents: bytes, expected_ext: str) -> bool:
+    """Validate image file by checking magic number (binary signature)."""
+    if len(contents) < 12:
+        return False
+    
+    # Check magic numbers for different formats
+    # JPEG: FF D8 FF
+    if expected_ext in ['.jpg', '.jpeg']:
+        return contents[:3] == b'\xFF\xD8\xFF'
+    # PNG: 89 50 4E 47
+    elif expected_ext == '.png':
+        return contents[:4] == b'\x89\x50\x4E\x47'
+    # WebP: RIFF....WEBP
+    elif expected_ext == '.webp':
+        return contents[:4] == b'RIFF' and contents[8:12] == b'WEBP'
+    
+    return False
+
+def process_and_sanitize_image(contents: bytes, ext: str) -> bytes:
+    """Process image with Pillow to strip metadata and ensure validity."""
+    try:
+        # Open image
+        img = Image.open(io.BytesIO(contents))
+        
+        # Verify it's a valid image
+        img.verify()
+        
+        # Re-open for processing (verify() closes the file)
+        img = Image.open(io.BytesIO(contents))
+        
+        # Convert RGBA to RGB if needed (for JPEG)
+        if img.mode in ('RGBA', 'LA', 'P') and ext in ['.jpg', '.jpeg']:
+            rgb_img = Image.new('RGB', img.size, (255, 255, 255))
+            rgb_img.paste(img, mask=img.split()[-1] if img.mode == 'RGBA' else None)
+            img = rgb_img
+        
+        # Save to bytes buffer without metadata
+        output = io.BytesIO()
+        save_format = 'JPEG' if ext in ['.jpg', '.jpeg'] else 'PNG' if ext == '.png' else 'WEBP'
+        img.save(output, format=save_format, quality=85, optimize=True)
+        
+        return output.getvalue()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid or corrupted image: {str(e)}")
 
 router = APIRouter()
 
@@ -25,7 +92,8 @@ def project_helper(project) -> dict:
     }
 
 @router.post("/sync-all", response_description="Sync all projects to Qdrant")
-async def sync_all_projects(current_user: UserSchema = Depends(get_current_user)):
+@limiter.limit("5/minute")
+async def sync_all_projects(request: Request, current_user: UserSchema = Depends(get_current_user)):
     db = get_database()
     projects = db.projects.find()
     
@@ -34,10 +102,11 @@ async def sync_all_projects(current_user: UserSchema = Depends(get_current_user)
         await sync_project_to_qdrant(project)
         count += 1
         
-    return {"message": f"Successfully synced {count} projects to Qdrant."}
+    return {"message": f"Successfully synced {count} projects to Qdrant.", "count": count}
 
 @router.post("/", response_description="Add new project item", response_model=ProjectItemSchema)
-async def add_project_item(
+@limiter.limit("5/minute")
+async def add_project_item(request: Request,
     title: str = Form(...),
     category: str = Form(""),
     description: str = Form(...),
@@ -48,17 +117,40 @@ async def add_project_item(
     current_user: UserSchema = Depends(get_current_user)
 ):
     
+    # Validate content type
     if not image.content_type.startswith('image/'):
         raise HTTPException(status_code=400, detail="File must be an image")
+    
+    # Read file and check size
+    contents = await image.read()
+    if len(contents) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=400, detail="File too large (max 5MB)")
+    
+    # Sanitize filename and get extension
+    safe_filename = sanitize_filename(image.filename)
+    _, ext = os.path.splitext(safe_filename)
+    
+    # Validate magic number (binary signature)
+    if not validate_image_magic_number(contents, ext):
+        raise HTTPException(status_code=400, detail="Invalid image file or file type mismatch")
+    
+    # Process and sanitize image (strip metadata, re-encode)
+    try:
+        sanitized_contents = process_and_sanitize_image(contents, ext)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Image processing failed: {str(e)}")
     
     UPLOAD_DIR = "static/uploads"
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     
-    file_location = f"{UPLOAD_DIR}/{image.filename}"
-    with open(file_location, "wb+") as file_object:
-        shutil.copyfileobj(image.file, file_object)
+    file_location = f"{UPLOAD_DIR}/{safe_filename}"
+    
+    with open(file_location, "wb") as file_object:
+        file_object.write(sanitized_contents)
         
-    image_url = f"/uploads/{image.filename}"
+    image_url = f"/uploads/{safe_filename}"
     
     tags_list = [tag.strip() for tag in tags.split(',')] if tags else []
     project_urls = [url.strip() for url in project_url.split(',') if url.strip()]
@@ -96,7 +188,7 @@ async def get_project_item(id: str):
     try:
         if (project := await db.projects.find_one({"_id": ObjectId(id)})) is not None:
             return project_helper(project)
-    except:
+    except Exception:
         pass
     raise HTTPException(status_code=404, detail=f"Project item {id} not found")
 
@@ -115,9 +207,12 @@ async def update_project_item(
 
     req = {}
     
-    if title is not None: req["title"] = title
-    if category is not None: req["category"] = category
-    if description is not None: req["description"] = description
+    if title is not None:
+        req["title"] = title
+    if category is not None:
+        req["category"] = category
+    if description is not None:
+        req["description"] = description
     
     if project_url is not None:
         req["project_url"] = [url.strip() for url in project_url.split(',') if url.strip()]
@@ -131,15 +226,37 @@ async def update_project_item(
     if image is not None:
         if not image.content_type.startswith('image/'):
             raise HTTPException(status_code=400, detail="File must be an image")
+        
+        # Read file and check size
+        contents = await image.read()
+        if len(contents) > MAX_FILE_SIZE:
+            raise HTTPException(status_code=400, detail="File too large (max 5MB)")
+        
+        # Sanitize filename and get extension
+        safe_filename = sanitize_filename(image.filename)
+        _, ext = os.path.splitext(safe_filename)
+        
+        # Validate magic number (binary signature)
+        if not validate_image_magic_number(contents, ext):
+            raise HTTPException(status_code=400, detail="Invalid image file or file type mismatch")
+        
+        # Process and sanitize image (strip metadata, re-encode)
+        try:
+            sanitized_contents = process_and_sanitize_image(contents, ext)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Image processing failed: {str(e)}")
             
         UPLOAD_DIR = "static/uploads"
         os.makedirs(UPLOAD_DIR, exist_ok=True)
         
-        file_location = f"{UPLOAD_DIR}/{image.filename}"
-        with open(file_location, "wb+") as file_object:
-            shutil.copyfileobj(image.file, file_object)
+        file_location = f"{UPLOAD_DIR}/{safe_filename}"
+        
+        with open(file_location, "wb") as file_object:
+            file_object.write(sanitized_contents)
             
-        req["image_url"] = f"/uploads/{image.filename}"
+        req["image_url"] = f"/uploads/{safe_filename}"
 
     db = get_database()
     

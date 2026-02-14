@@ -1,14 +1,22 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from datetime import timedelta
-import os
-from auth import create_access_token, get_password_hash, verify_password, ACCESS_TOKEN_EXPIRE_MINUTES, get_database
-from models import Token, UserSchema as UserModel, UserLoginSchema as UserSchema
+from auth import (
+    create_access_token, verify_password, get_current_user,
+    ACCESS_TOKEN_EXPIRE_MINUTES, COOKIE_SECURE, COOKIE_SAMESITE, get_database
+)
+from limiter import limiter
+from fastapi import Request
 
 router = APIRouter()
 
-@router.post("/login", response_model=Token)
-async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+@router.post("/login")
+@limiter.limit("5/minute")
+async def login_for_access_token(
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends()
+):
     db = get_database()
     user = await db.users.find_one({"username": form_data.username})
     if not user or not verify_password(form_data.password, user["hashed_password"]):
@@ -21,6 +29,24 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
     access_token = create_access_token(
         data={"sub": user["username"]}, expires_delta=access_token_expires
     )
-    return {"access_token": access_token, "token_type": "bearer"}
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite=COOKIE_SAMESITE,
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
+    return {"message": "Login successful", "username": user["username"]}
 
 
+@router.get("/me")
+async def get_me(current_user=Depends(get_current_user)):
+    return {"username": current_user["username"]}
+
+
+@router.post("/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/")
+    return {"message": "Logged out"}

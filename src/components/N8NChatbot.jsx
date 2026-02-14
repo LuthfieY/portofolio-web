@@ -29,7 +29,7 @@ const N8NChatbot = () => {
                 "bottom": 20,
                 "size": 50,
                 "iconColor": "#373434",
-                "customIconSrc": "https://www.svgrepo.com/show/362552/chat-centered-dots-bold.svg",
+                "customIconSrc": "/chat-icon.svg",
                 "customIconSize": 60,
                 "customIconBorderRadius": 15,
                 "autoWindowOpen": {
@@ -53,7 +53,7 @@ const N8NChatbot = () => {
                 "messageBorderRadius": 6,
                 "showTitle": true,
                 "title": "Luthfie's AI Assistant",
-                "titleAvatarSrc": "https://www.svgrepo.com/show/362552/chat-centered-dots-bold.svg",
+                "titleAvatarSrc": "/bot-avatar.svg",
                 "avatarSize": 38,
                 "welcomeMessage": "Hi there! I am Luthfie's AI Assistant. How can I help you learn more about his work?",
                 "errorMessage": "Oops! Something went wrong. Please try again later",
@@ -74,14 +74,14 @@ const N8NChatbot = () => {
                   "backgroundColor": "#666666",
                   "textColor": "#fafafa",
                   "showAvatar": true,
-                  "avatarSrc": "https://www.svgrepo.com/show/448936/assistant.svg",
+                  "avatarSrc": "/bot-avatar.svg",
                   "showCopyToClipboardIcon": false
                 },
                 "userMessage": {
                   "backgroundColor": "#fff6f3",
                   "textColor": "#050505",
                   "showAvatar": true,
-                  "avatarSrc": "https://www.svgrepo.com/show/532363/user-alt-1.svg"
+                  "avatarSrc": "/user-avatar.svg"
                 },
                 "textInput": {
                   "placeholder": "Type your question...",

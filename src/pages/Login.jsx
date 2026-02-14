@@ -11,18 +11,17 @@ const Login = () => {
     const navigate = useNavigate();
 
     React.useEffect(() => {
-        const token = localStorage.getItem('token');
-        if (token) {
-            navigate('/admin');
-        }
+        // Check if already authenticated via cookie
+        api.checkAuth()
+            .then(() => navigate('/admin'))
+            .catch(() => { /* Not authenticated, stay on login */ });
     }, [navigate]);
 
     const handleLogin = async (e) => {
         e.preventDefault();
         setError('');
         try {
-            const data = await api.login(username, password);
-            localStorage.setItem('token', data.access_token);
+            await api.login(username, password);
             navigate('/admin');
         } catch {
             setError('Invalid username or password');

@@ -15,6 +15,34 @@ pipeline {
             }
         }
 
+        stage('Unit Tests') {
+            parallel {
+                stage('Backend Unit Tests') {
+                    steps {
+                        script {
+                            echo 'Running Backend Unit Tests (Isolated)...'
+                            docker.image('python:3.10-slim').inside {
+                                dir('backend') {
+                                    sh 'pip install -r requirements.txt && ruff check . && pytest tests/unit'
+                                }
+                            }
+                        }
+                    }
+                }
+
+                stage('Frontend Unit Tests') {
+                    steps {
+                        script {
+                            echo 'Running Frontend Tests (Vitest)...'
+                            docker.image('node:20-alpine').inside {
+                                sh 'npm install && npm run test'
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         stage('Build & Test') {
             steps {
                 script {
@@ -101,11 +129,51 @@ pipeline {
                         string(credentialsId: 'staging-google-api-key', variable: 'GOOGLE_API_KEY')
                     ]) {
                         // Deploy staging environment (Single Quote for Shell Interpolation)
-                        // Menggunakan docker-compose (hyphen) karena V2 plugin mungkin tidak tersedia
                         sh 'IMAGE_TAG=staging STAGING_SECRET_KEY="$SECRET_KEY" STAGING_MONGO_DETAILS="$MONGO_DETAILS" STAGING_N8N_WEBHOOK_HOST="$N8N_WEBHOOK_HOST" STAGING_GOOGLE_API_KEY="$GOOGLE_API_KEY" docker-compose -f docker-compose.staging.yml up -d --force-recreate'
                     }
                     
                     echo '✅ Staging deployed: http://vps-ip:8081'
+                }
+            }
+        }
+
+        stage('Verify Staging') {
+            when {
+                branch 'develop'
+            }
+            steps {
+                script {
+                    withCredentials([
+                        string(credentialsId: 'staging-vps-ip', variable: 'VPS_IP'),
+                        usernamePassword(credentialsId: 'admin-credentials', usernameVariable: 'ADMIN_USER', passwordVariable: 'ADMIN_PASS')
+                    ]) {
+                        // 1. Smoke Test (Wait for startup)
+                        sleep 15
+                        echo 'Running Smoke Test...'
+                        sh 'curl -f http://${VPS_IP}:8081 || (echo "Smoke Test Failed" && exit 1)'
+
+                        // 2. Backend Integration Tests (Pytest against Staging)
+                        echo 'Running Backend Integration Tests...'
+                        docker.image('python:3.10-slim').inside {
+                            dir('backend') {
+                                sh "pip install -r requirements.txt && BASE_URL=http://${VPS_IP}:8081 ADMIN_USER=${ADMIN_USER} ADMIN_PASS=${ADMIN_PASS} pytest tests/integration"
+                            }
+                        }
+
+                        // 3. E2E Tests (Playwright)
+                        echo 'Running E2E Tests...'
+                        docker.image('mcr.microsoft.com/playwright:v1.41.0-jammy').inside('--ipc=host') {
+                            sh "npm install && BASE_URL=http://${VPS_IP}:8081 ADMIN_USER=${ADMIN_USER} ADMIN_PASS=${ADMIN_PASS} npx playwright test --config=playwright.config.js"
+                        }
+    
+                        // 4. Web Fuzzing (OWASP ZAP)
+                        echo 'Running Security Scan (OWASP ZAP)...'
+                        try {
+                            sh "docker run --rm -t owasp/zap2docker-stable zap-baseline.py -t http://${VPS_IP}:8081 -I || true" 
+                        } catch (Exception e) {
+                            echo 'Security Scan finished with warnings.'
+                        }
+                    }
                 }
             }
         }
